@@ -116,18 +116,24 @@ class PronounReflector:
             'lose': "I know financial losses can be concerning.",
             'worried': "It's natural to feel worried about finances.",
             'confused': "Financial planning can be confusing, and that's okay.",
-            'help': "I'm here to help you work through this.",
             'don\'t know': "It's perfectly normal not to know everything about finances.",
             'struggling': "Many people struggle with financial decisions.",
             'overwhelmed': "Financial planning can feel overwhelming sometimes."
         }
         
-        # Look for empathy triggers in user input
+        # Look for empathy triggers in user input (but skip "help" for specific requests)
         empathy_prefix = ""
-        for trigger, response in empathy_triggers.items():
-            if trigger in user_input.lower():
-                empathy_prefix = response + " "
-                break
+        user_lower = user_input.lower()
+        
+        # Don't add empathy prefix for specific requests like "help me create budget"
+        specific_requests = ['help me create', 'help me with', 'create a budget', 'make a budget']
+        is_specific_request = any(req in user_lower for req in specific_requests)
+        
+        if not is_specific_request:
+            for trigger, response in empathy_triggers.items():
+                if trigger in user_lower:
+                    empathy_prefix = response + " "
+                    break
         
         return empathy_prefix + bot_response
     

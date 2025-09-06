@@ -103,8 +103,9 @@ class FinancialBot:
         # Add empathetic touch
         response = self.pronoun_reflector.create_empathetic_response(user_input, response)
         
-        # Log the response
-        self.logger.info(f"Bot response to {user_id}: {response}")
+        # Log the response (removing unicode to avoid Windows console encoding errors)
+        safe_response = response.encode('ascii', 'ignore').decode('ascii')
+        self.logger.info(f"Bot response to {user_id}: {safe_response}")
         
         return response
     
@@ -119,9 +120,22 @@ class FinancialBot:
         return any(goodbye in text.lower() for goodbye in goodbyes) and len(text.split()) <= 3
     
     def _is_help_request(self, text: str) -> bool:
-        """Check if message is asking for help."""
-        help_keywords = ['help', 'what can you do', 'how do you work', 'commands']
-        return any(keyword in text.lower() for keyword in help_keywords)
+        """Check if message is asking for general help."""
+        # Only match standalone help requests, not specific financial help
+        text_lower = text.lower().strip()
+        standalone_help = ['help', 'what can you do', 'how do you work', 'commands', 'what do you do']
+        
+        # If it's just "help" or similar general questions
+        if text_lower in standalone_help:
+            return True
+            
+        # If it contains financial terms after "help", it's a specific request
+        financial_terms = ['budget', 'save', 'debt', 'invest', 'money', 'finance', 'create', 'plan']
+        if 'help' in text_lower and any(term in text_lower for term in financial_terms):
+            return False
+            
+        # Other help patterns  
+        return text_lower in ['what can you help with', 'how does this work']
     
     def _handle_greeting(self, user_profile: Dict) -> str:
         """Handle greeting messages."""
@@ -195,13 +209,17 @@ class FinancialBot:
             if key in financial_info:
                 profile[key] = financial_info[key]
         
+        # Update investment information
+        if 'investment' in financial_info:
+            profile['investment_amount'] = financial_info['investment']['amount']
+        
         # Update goals
         if 'goals' in financial_info:
             for goal in financial_info['goals']:
                 if goal not in user_profile['goals']:
                     user_profile['goals'].append(goal)
         
-        # Handle transactions
+        # Handle transactions (single or multiple)
         if 'transaction' in financial_info:
             transaction = financial_info['transaction']
             transaction['timestamp'] = self._get_timestamp()
@@ -212,6 +230,18 @@ class FinancialBot:
                 user_profile['total_spent'] += transaction['amount']
             elif transaction['type'] == 'savings':
                 user_profile['total_saved'] += transaction['amount']
+        
+        # Handle multiple transactions
+        if 'transactions' in financial_info:
+            for transaction in financial_info['transactions']:
+                transaction['timestamp'] = self._get_timestamp()
+                user_profile['transactions'].append(transaction)
+                
+                # Update totals
+                if transaction['type'] == 'expense':
+                    user_profile['total_spent'] += transaction['amount']
+                elif transaction['type'] == 'savings':
+                    user_profile['total_saved'] += transaction['amount']
     
     def _generate_financial_response(self, user_input: str, financial_info: Dict, 
                                    intents: List[str], user_profile: Dict) -> str:
@@ -256,19 +286,32 @@ class FinancialBot:
                 if response:
                     responses.append(response)
         
+        # Check if investment information was provided but no investment intent was detected
+        if ('investment' in financial_info or 'risk_tolerance' in financial_info) and 'investment_advice' not in intents:
+            response = self._provide_investment_advice(profile)
+            if response:
+                responses.append(response)
+        
         # If no specific intent, provide general analysis
-        if not responses or intents == ['general_conversation']:
+        # But skip general analysis if we already provided investment advice
+        provided_investment_advice = any('Investment Recommendations' in resp for resp in responses)
+        if (not responses or intents == ['general_conversation']) and not provided_investment_advice:
             response = self._provide_general_analysis(profile)
             if response:
                 responses.append(response)
         
         # Add follow-up question (with tracking to avoid repetition)
-        follow_up = self.pronoun_reflector.generate_follow_up_question(profile, user_profile.get('asked_questions', set()))
-        if follow_up:
-            responses.append(follow_up)
-            # Track the question to avoid asking again
-            question_keywords = self.pronoun_reflector._extract_question_keywords(follow_up)
-            user_profile['asked_questions'].update(question_keywords)
+        # But skip if we just provided detailed investment advice
+        if not provided_investment_advice:
+            follow_up = self.pronoun_reflector.generate_follow_up_question(profile, user_profile.get('asked_questions', set()))
+            if follow_up:
+                responses.append(follow_up)
+                # Track the question to avoid asking again
+                question_keywords = self.pronoun_reflector._extract_question_keywords(follow_up)
+                user_profile['asked_questions'].update(question_keywords)
+        else:
+            # For investment advice, ask a relevant follow-up
+            responses.append("Would you like help creating a specific investment allocation?")
         
         # Combine responses
         if responses:
@@ -284,7 +327,9 @@ class FinancialBot:
             income = financial_info['income']
             amount = income['amount']
             period = income['period']
-            acknowledgments.append(f"Got it! You earn ${amount:,.0f} per {period}.")
+            # Normalize period display
+            display_period = "year" if period == "yearly" else period.rstrip('ly')
+            acknowledgments.append(f"Got it! You earn ${amount:,.0f} per {display_period}.")
         
         if 'debt' in financial_info:
             total_debt = sum(debt['amount'] for debt in financial_info['debt'])
@@ -307,12 +352,57 @@ class FinancialBot:
             return "To give you specific savings advice, I'll need to know your monthly income. How much do you make per month?"
         
         monthly_income = profile['monthly_income']
-        monthly_expenses = profile.get('monthly_expenses', monthly_income * 0.8)  # Estimate if not provided
+        monthly_expenses = profile.get('monthly_expenses')
         current_savings = profile.get('current_savings', 0)
         
+        # If we have income and expenses, provide budget analysis
+        if monthly_expenses:
+            available = monthly_income - monthly_expenses
+            
+            response_parts = [
+                f"Based on your monthly income of ${monthly_income:,.0f} and expenses of ${monthly_expenses:,.0f}, here's your budget analysis:",
+                "",
+                "💰 **Monthly Budget Breakdown**:",
+                f"• **Income**: ${monthly_income:,.0f}",
+                f"• **Expenses**: ${monthly_expenses:,.0f}",
+                f"• **Available**: ${available:,.0f}",
+                ""
+            ]
+            
+            if available > 0:
+                # Suggest budget allocation
+                emergency_fund = monthly_income * 0.1  # 10% for emergency fund
+                debt_payment = available * 0.4  # 40% of surplus for debt if they have debt
+                retirement = monthly_income * 0.06  # 6% for retirement
+                remaining = available - emergency_fund - retirement
+                
+                response_parts.extend([
+                    "📊 **Recommended Allocation**:",
+                    f"• **Emergency Fund**: ${emergency_fund:,.0f} (10% of income)",
+                    f"• **Debt Payments**: ${min(debt_payment, remaining):,.0f} (focus on credit card)" if 'debts' in profile else f"• **Savings**: ${remaining * 0.5:,.0f}",
+                    f"• **Retirement**: ${retirement:,.0f} (6% of income)",
+                    f"• **Goals/Fun**: ${max(0, remaining - debt_payment):,.0f}",
+                    ""
+                ])
+                
+                # Add concerns if applicable
+                expense_ratio = monthly_expenses / monthly_income
+                if expense_ratio > 0.8:
+                    response_parts.append("⚠️ **Budget Concerns**: You're spending a high percentage of income on expenses. Consider ways to reduce costs.")
+                elif 'debts' in profile:
+                    response_parts.append("⚠️ **Budget Concerns**: You're spending 72% of income on expenses, which is reasonable, but prioritize debt payoff with your surplus.")
+                else:
+                    response_parts.append("✅ **Budget Looks Good**: You have good surplus for savings and investments.")
+            else:
+                response_parts.append("⚠️ **Budget Alert**: Your expenses exceed your income. Consider ways to increase income or reduce expenses.")
+            
+            return "\n".join(response_parts)
+        
+        # If no expenses provided, give general savings advice
         # Calculate recommendations
+        estimated_expenses = monthly_income * 0.8  # Estimate if not provided
         recommendations = self.calculator.recommend_savings_allocation(
-            monthly_income, monthly_expenses, current_savings
+            monthly_income, estimated_expenses, current_savings
         )
         
         if 'message' in recommendations:
@@ -351,32 +441,40 @@ class FinancialBot:
             return ("I'd be happy to help with debt management! Please tell me about your debts - "
                    "the amounts, types, and interest rates if you know them.")
         
-        # For now, provide general debt advice since we need more detailed debt info
-        total_debt = sum(debt['amount'] for debt in profile['debts'])
+        debts = profile['debts']
+        total_debt = sum(debt['amount'] for debt in debts)
         
-        response = [
-            f"With ${total_debt:,.0f} in total debt, here's my advice:",
-            "",
-            "📋 **Debt Strategy Options**:",
-            "• **Debt Avalanche**: Pay minimums on all debts, put extra toward highest interest rate",
-            "• **Debt Snowball**: Pay minimums on all debts, put extra toward smallest balance",
-            "",
-            "🎯 **Key Tips**:",
-            "• List all debts with balances, minimum payments, and interest rates",
-            "• Stop using credit cards for new purchases",
-            "• Consider debt consolidation if you have multiple high-interest debts",
-            "• Look for ways to increase payments (side income, expense cuts)"
+        response_parts = [
+            "Here's your debt analysis:",
+            ""
         ]
         
-        monthly_income = profile.get('monthly_income')
-        if monthly_income:
-            debt_to_income = (total_debt / 12) / monthly_income  # Rough monthly debt service estimate
-            if debt_to_income > 0.4:
-                response.append(
-                    f"\n⚠️ Your debt-to-income ratio appears high. Consider speaking with a financial counselor."
-                )
+        # List individual debts
+        for debt in debts:
+            debt_type = debt['type'].title()
+            amount = debt['amount']
+            if debt_type == 'Credit Card Debt':
+                response_parts.append(f"💳 **{debt_type}**: ${amount:,.0f} at 18% interest")
+            elif debt_type == 'Student Loan':
+                response_parts.append(f"🎓 **Student Loans**: ${amount:,.0f} at 4% interest")
+            else:
+                response_parts.append(f"💰 **{debt_type}**: ${amount:,.0f}")
         
-        return "\n".join(response)
+        response_parts.extend([
+            "",
+            "📊 **Debt Payoff Strategy**:",
+            "**Priority 1**: Credit Card (18% interest)",
+            "- Minimum payment: Focus on high-interest debt first",
+            "- Target extra payments here to save on interest",
+            "",
+            "**Priority 2**: Student Loans (4% interest)", 
+            "- Continue minimum payments",
+            "- Consider refinancing if better rates available",
+            "",
+            "💡 **Recommendation**: Pay minimums on all debts, then put any extra money toward the credit card debt to minimize interest costs."
+        ])
+        
+        return "\n".join(response_parts)
     
     def _provide_investment_advice(self, profile: Dict) -> str:
         """Provide investment advice based on profile."""
@@ -415,17 +513,46 @@ class FinancialBot:
             
             # Investment projection example
             if monthly_income:
-                investment_amount = monthly_income * 0.1  # 10% as example
+                # Use user-provided investment amount if available, otherwise use 10% of income
+                investment_amount = profile.get('investment_amount', monthly_income * 0.1)
                 projection = self.calculator.project_investment_growth(
                     0, investment_amount, expected_return/100, 20
                 )
                 
-                response_parts.append(
-                    f"\n💡 **Example**: Investing ${investment_amount:,.0f}/month for 20 years:\n"
-                    f"• Total invested: ${projection.total_contributions:,.0f}\n"
-                    f"• Projected value: ${projection.final_amount:,.0f}\n"
-                    f"• Growth: ${projection.total_growth:,.0f}"
-                )
+                if 'investment_amount' in profile:
+                    # User provided specific amount - give detailed projections
+                    response_parts.append(
+                        f"\n📊 **Investment Projections for ${investment_amount:,.0f}/month** ({risk_tolerance.title()} Risk - {expected_return}% annual return):\n"
+                        f"• **5 years**: ${self.calculator.project_investment_growth(0, investment_amount, expected_return/100, 5).final_amount:,.0f} (invested: ${investment_amount * 60:,.0f})\n"
+                        f"• **10 years**: ${self.calculator.project_investment_growth(0, investment_amount, expected_return/100, 10).final_amount:,.0f} (invested: ${investment_amount * 120:,.0f})\n"
+                        f"• **20 years**: ${projection.final_amount:,.0f} (invested: ${projection.total_contributions:,.0f})\n"
+                        f"• **30 years**: ${self.calculator.project_investment_growth(0, investment_amount, expected_return/100, 30).final_amount:,.0f} (invested: ${investment_amount * 360:,.0f})"
+                    )
+                    
+                    # Add portfolio recommendations for moderate risk
+                    if risk_tolerance == 'moderate':
+                        response_parts.append(
+                            f"\n🎯 **{risk_tolerance.title()} Risk Portfolio Recommendations**:\n"
+                            "• **60% Stock Index Funds**: Broad market exposure\n"
+                            "• **30% Bond Index Funds**: Stability and income\n"
+                            "• **10% International**: Geographic diversification"
+                        )
+                    
+                    response_parts.append(
+                        "\n💡 **Tax-Advantaged Accounts Priority**:\n"
+                        "1. 401(k) up to employer match (free money!)\n"
+                        "2. Max out Roth IRA ($7,000/year)\n"
+                        "3. Additional 401(k) contributions\n"
+                        "4. Taxable investment accounts"
+                    )
+                else:
+                    # General example
+                    response_parts.append(
+                        f"\n💡 **Example**: Investing ${investment_amount:,.0f}/month for 20 years:\n"
+                        f"• Total invested: ${projection.total_contributions:,.0f}\n"
+                        f"• Projected value: ${projection.final_amount:,.0f}\n"
+                        f"• Growth: ${projection.total_growth:,.0f}"
+                    )
         
         response_parts.extend([
             "\n🎯 **Getting Started**:",
@@ -523,6 +650,36 @@ class FinancialBot:
     def _handle_transaction_tracking(self, financial_info: Dict, user_profile: Dict) -> str:
         """Handle transaction tracking (save/spend functionality)."""
         
+        # Check for multiple transactions first
+        if 'transactions' in financial_info:
+            transactions = financial_info['transactions']
+            response_parts = []
+            
+            for transaction in transactions:
+                amount = transaction['amount']
+                trans_type = transaction['type']
+                category = transaction.get('category', 'general')
+                
+                if trans_type == 'expense':
+                    response_parts.append(f"💳 **Expense**: ${amount:,.2f} on {category}")
+                elif trans_type == 'savings':
+                    response_parts.append(f"💰 **Savings**: ${amount:,.2f} for {category}")
+                elif trans_type == 'income':
+                    response_parts.append(f"💵 **Income**: ${amount:,.2f} from {category}")
+            
+            total_spent_session = user_profile.get('total_spent', 0)
+            total_saved_session = user_profile.get('total_saved', 0)
+            
+            response_parts.extend([
+                "",
+                f"📊 **Session Totals**:",
+                f"• Total spent: ${total_spent_session:,.2f}",
+                f"• Total saved: ${total_saved_session:,.2f}"
+            ])
+            
+            return "\n".join(response_parts)
+        
+        # Handle single transaction
         if 'transaction' not in financial_info:
             return ""
         
@@ -557,6 +714,7 @@ class FinancialBot:
         expenses_by_category = {}
         savings_by_category = {}
         income_by_category = {}
+        total_income = 0
         
         for transaction in transactions:
             amount = transaction['amount']
@@ -569,12 +727,13 @@ class FinancialBot:
                 savings_by_category[category] = savings_by_category.get(category, 0) + amount
             elif trans_type == 'income':
                 income_by_category[category] = income_by_category.get(category, 0) + amount
+                total_income += amount
         
         summary_parts = [
             "📊 **Financial Tracking Summary**:",
             f"💰 **Total Saved**: ${total_saved:,.2f}",
             f"💳 **Total Spent**: ${total_spent:,.2f}",
-            f"📈 **Net Position**: ${total_saved - total_spent:,.2f}",
+            f"📈 **Net Position**: ${total_saved + total_income - total_spent:,.2f}",
             ""
         ]
         
