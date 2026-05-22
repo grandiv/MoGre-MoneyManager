@@ -55,6 +55,17 @@ class PatternMatcher:
             'budget_help': r'(?:(?:help|create|make).{0,20}budget|budget|budgeting)(?:\s+help)?',
             'create_budget': r'(?:create|make|build|help.*with).{0,20}budget',
             
+            # New patterns for missing functionality
+            'specific_investment_allocation': r'(?:create|make|build|want).{0,20}(?:specific|detailed).{0,10}(?:investment.{0,10}allocation|allocation)',
+            'emergency_fund_question': r'(?:how much|what|should|prioritize).{0,30}emergency fund',
+            'retirement_savings_amount': r'(?:how much|what).{0,30}(?:save|saving).{0,20}(?:retirement|retire)',
+            'risk_tolerance_concern': r'(?:worried|concerned|afraid).{0,30}(?:losing|lose|risk).{0,20}(?:money|investment|investing)',
+            'debt_payoff_scenario': r'(?:if|when).{0,20}(?:pay|paying).{0,20}(?:extra|additional).{0,20}\$?(\d+(?:,\d{3})*(?:\.\d{2})?)',
+            'car_purchase': r'(?:want to|buy|purchase).{0,20}\$?(\d+(?:,\d{3})*(?:\.\d{2})?).{0,20}car',
+            'major_purchase': r'(?:want to|buy|purchase).{0,20}\$?(\d+(?:,\d{3})*(?:\.\d{2})?)',
+            'conversation_understanding': r'(?:i think|i understand|understand now|got it)',
+            'help_capabilities': r'(?:what else|what can|what do).{0,20}(?:help|you do|capable)',
+            
             # Transaction tracking patterns
             'spent_money': r'(?:i )?(?:spent|paid|bought) \$?(\d+(?:,\d{3})*(?:\.\d{2})?)(?:\s+(?:on|for)\s+(.+))?',
             'saved_money': r'(?:i )?(?:saved|put aside|set aside) \$?(\d+(?:,\d{3})*(?:\.\d{2})?)(?:\s+(?:in|into|for|on|towards?)\s+(.+))?',
@@ -173,8 +184,14 @@ class PatternMatcher:
         
         intent_patterns = {
             'savings_advice': ['how_much_save', 'budget_help', 'create_budget'],
-            'debt_help': ['debt_payoff'],
-            'investment_advice': ['investment_advice', 'retirement_planning'],
+            'debt_help': ['debt_payoff', 'debt_payoff_scenario'],
+            'investment_advice': ['investment_advice', 'retirement_planning', 'specific_investment_allocation'],
+            'retirement_planning': ['retirement_savings_amount'],
+            'emergency_fund_analysis': ['emergency_fund_question'],
+            'risk_assessment': ['risk_tolerance_concern'],
+            'major_purchase_analysis': ['car_purchase', 'major_purchase'],
+            'conversation_flow': ['conversation_understanding'],
+            'help_guidance': ['help_capabilities'],
             'general_planning': ['buy_house', 'buy_car', 'vacation', 'education'],
             'transaction_tracking': ['spent_money', 'saved_money', 'earned_money'],
             'view_tracking': ['track_spending', 'track_savings', 'financial_summary']
@@ -206,6 +223,23 @@ class PatternMatcher:
             amount2 = self._parse_amount(match.group(3))
             category2 = match.group(4).strip() if match.group(4) else 'general'
             transactions.append({'type': 'expense', 'amount': amount2, 'category': category2})
+            return transactions
+        
+        # Pattern for mixed transactions like "I saved $500 for holiday and I earned $200 from freelancing"
+        mixed_pattern = r'(?:i )?(?:saved|put aside|set aside) \$?(\d+(?:,\d{3})*(?:\.\d{2})?)(?:\s+(?:in|into|for|on|towards?)\s+([^$\d\s]+(?:\s+[^$\d\s]+)*))?\s+and\s+(?:i )?(?:earned|made|received) \$?(\d+(?:,\d{3})*(?:\.\d{2})?)(?:\s+(?:from|for)\s+([^$\d\s]+(?:\s+[^$\d\s]+)*))?'
+        
+        mixed_match = re.search(mixed_pattern, text.lower(), re.IGNORECASE)
+        if mixed_match:
+            # Savings transaction
+            amount1 = self._parse_amount(mixed_match.group(1))
+            category1 = mixed_match.group(2).strip() if mixed_match.group(2) else 'general'
+            transactions.append({'type': 'savings', 'amount': amount1, 'category': category1})
+            
+            # Income transaction
+            amount2 = self._parse_amount(mixed_match.group(3))
+            category2 = mixed_match.group(4).strip() if mixed_match.group(4) else 'general'
+            transactions.append({'type': 'income', 'amount': amount2, 'category': category2})
+            return transactions
         
         # If no multiple pattern found, try single patterns
         if not transactions:

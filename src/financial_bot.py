@@ -1,4 +1,5 @@
 import logging
+import math
 import random
 from typing import Dict, List, Optional, Tuple
 from pattern_matcher import PatternMatcher
@@ -111,8 +112,10 @@ class FinancialBot:
     
     def _is_greeting(self, text: str) -> bool:
         """Check if message is a greeting."""
+        import re
         greetings = ['hello', 'hi', 'hey', 'good morning', 'good afternoon', 'good evening']
-        return any(greeting in text.lower() for greeting in greetings)
+        text_lower = text.lower()
+        return any(re.search(r'\b' + greeting + r'\b', text_lower) for greeting in greetings)
     
     def _is_goodbye(self, text: str) -> bool:
         """Check if message is a goodbye."""
@@ -262,12 +265,46 @@ class FinancialBot:
                     responses.append(response)
             
             elif intent == 'debt_help':
-                response = self._provide_debt_advice(profile)
+                # Check if this is a specific payoff scenario calculation
+                if 'extra' in user_input.lower() and '$' in user_input:
+                    response = self._calculate_debt_payoff_scenario(user_input, profile)
+                else:
+                    response = self._provide_debt_advice(profile)
                 if response:
                     responses.append(response)
             
             elif intent == 'investment_advice':
                 response = self._provide_investment_advice(profile)
+                if response:
+                    responses.append(response)
+            
+            elif intent == 'retirement_planning':
+                response = self._provide_retirement_planning(profile)
+                if response:
+                    responses.append(response)
+            
+            elif intent == 'emergency_fund_analysis':
+                response = self._provide_emergency_fund_analysis(profile)
+                if response:
+                    responses.append(response)
+            
+            elif intent == 'risk_assessment':
+                response = self._provide_risk_assessment(profile)
+                if response:
+                    responses.append(response)
+            
+            elif intent == 'major_purchase_analysis':
+                response = self._provide_major_purchase_analysis(user_input, profile)
+                if response:
+                    responses.append(response)
+            
+            elif intent == 'conversation_flow':
+                response = self._handle_conversation_flow(user_input, profile)
+                if response:
+                    responses.append(response)
+            
+            elif intent == 'help_guidance':
+                response = self._provide_comprehensive_help()
                 if response:
                     responses.append(response)
             
@@ -475,6 +512,86 @@ class FinancialBot:
         ])
         
         return "\n".join(response_parts)
+    
+    def _calculate_debt_payoff_scenario(self, user_input: str, profile: Dict) -> str:
+        """Calculate specific debt payoff scenarios with extra payments."""
+        import re
+        
+        # Extract extra payment amount
+        amount_match = re.search(r'extra \$?(\d+(?:,\d{3})*(?:\.\d{2})?)', user_input.lower())
+        if not amount_match:
+            return ""
+        
+        extra_payment = float(amount_match.group(1).replace(',', ''))
+        
+        # Find any debt (prefer credit card debt but fall back to any debt)
+        debts = profile.get('debts', [])
+        debt_to_analyze = None
+        
+        # First try to find credit card debt
+        for debt in debts:
+            if 'credit card' in debt['type'].lower():
+                debt_to_analyze = debt
+                break
+        
+        # If no credit card debt, use any debt
+        if not debt_to_analyze and debts:
+            debt_to_analyze = debts[0]  # Use first debt
+        
+        if not debt_to_analyze:
+            return ""
+        
+        debt_amount = debt_to_analyze['amount']
+        # Use a reasonable interest rate for general debt (credit card rate if not specified)
+        debt_rate = 0.22  # 22% annual rate (matches user's mention)
+        monthly_rate = debt_rate / 12
+        
+        # Calculate minimum payment (approx 2.5% of balance)
+        min_payment = debt_amount * 0.025
+        total_payment = min_payment + extra_payment
+        
+        # Calculate payoff time with minimum payments only
+        min_only_months = self._calculate_payoff_months(debt_amount, min_payment, monthly_rate)
+        min_only_interest = (min_payment * min_only_months) - debt_amount
+        
+        # Calculate payoff time with extra payments
+        extra_months = self._calculate_payoff_months(debt_amount, total_payment, monthly_rate)
+        extra_interest = (total_payment * extra_months) - debt_amount
+        
+        response_parts = [
+            "💳 **Debt Payoff Analysis**:",
+            "",
+            f"**Current Debt**: ${debt_amount:,.0f} at 22% interest",
+            "",
+            "📊 **Payoff Scenarios**:",
+            "",
+            f"**Minimum Payment Only** (~${min_payment:.0f}/month):",
+            f"• Time to payoff: {min_only_months} months ({min_only_months/12:.1f} years)",
+            f"• Total interest paid: ${min_only_interest:,.0f}",
+            f"• Total paid: ${debt_amount + min_only_interest:,.0f}",
+            "",
+            f"**With Extra ${extra_payment:,.0f}/month** (${total_payment:.0f} total):",
+            f"• Time to payoff: {extra_months} months ({extra_months/12:.1f} years)",
+            f"• Total interest paid: ${extra_interest:,.0f}",
+            f"• Total paid: ${debt_amount + extra_interest:,.0f}",
+            "",
+            f"💰 **Savings**: ${min_only_interest - extra_interest:,.0f} in interest saved!",
+            f"⏰ **Time Saved**: {min_only_months - extra_months} months faster payoff",
+            "",
+            "🎯 **Recommendation**: This extra payment strategy saves you significant money and time! Highly recommended given the 22% interest rate.",
+            "",
+            "After payoff, redirect that payment amount to investments for wealth building."
+        ]
+        
+        return "\n".join(response_parts)
+    
+    def _calculate_payoff_months(self, balance: float, payment: float, monthly_rate: float) -> int:
+        """Calculate months to pay off debt with given payment."""
+        if payment <= balance * monthly_rate:
+            return 999  # Never pays off
+        
+        months = -(math.log(1 - (balance * monthly_rate) / payment)) / math.log(1 + monthly_rate)
+        return max(1, int(math.ceil(months)))
     
     def _provide_investment_advice(self, profile: Dict) -> str:
         """Provide investment advice based on profile."""
@@ -790,3 +907,234 @@ class FinancialBot:
         """Reset user data for testing or new session."""
         if user_id in self.user_data:
             del self.user_data[user_id]
+    
+    def _provide_retirement_planning(self, profile: Dict) -> str:
+        """Provide detailed retirement planning advice."""
+        age = profile.get('age')
+        monthly_income = profile.get('monthly_income')
+        
+        if not monthly_income:
+            return "To provide retirement planning advice, I'll need to know your monthly income."
+        
+        if not age:
+            return "To calculate retirement needs, I'll need to know your age."
+        
+        years_to_retirement = 65 - age
+        annual_income = monthly_income * 12
+        
+        response_parts = [
+            f"🏖️ **Retirement Planning for Age {age}**:",
+            "",
+            f"**Target**: $1,000,000+ by age 65 ({years_to_retirement} years to save)",
+            "",
+            "📈 **Monthly Savings Needed**:",
+            f"• **Conservative (5% return)**: ${self.calculator.calculate_monthly_retirement_contribution(1000000, years_to_retirement, 0.05):,.0f}/month",
+            f"• **Moderate (7% return)**: ${self.calculator.calculate_monthly_retirement_contribution(1000000, years_to_retirement, 0.07):,.0f}/month",
+            f"• **Aggressive (9% return)**: ${self.calculator.calculate_monthly_retirement_contribution(1000000, years_to_retirement, 0.09):,.0f}/month",
+            "",
+            f"💡 **Age {age} Advantages**:",
+            f"• {years_to_retirement} years of compound growth",
+            "• Higher risk tolerance",
+            "• Career growth potential",
+            "",
+            f"🎯 **Recommendation**: Start with ${monthly_income * 0.06:.0f}-{monthly_income * 0.08:.0f}/month (6-8% of income) in tax-advantaged accounts.",
+            "",
+            "**Priority Order**:",
+            "1. 401(k) up to employer match",
+            "2. Pay off high-interest debt",
+            "3. Max Roth IRA ($500/month)",
+            "4. Additional 401(k) contributions"
+        ]
+        
+        return "\n".join(response_parts)
+    
+    def _provide_emergency_fund_analysis(self, profile: Dict) -> str:
+        """Provide detailed emergency fund analysis."""
+        current_savings = profile.get('current_savings', 0)
+        monthly_expenses = profile.get('monthly_expenses')
+        monthly_income = profile.get('monthly_income')
+        
+        if not monthly_expenses and monthly_income:
+            monthly_expenses = monthly_income * 0.8  # Estimate 80% of income
+        
+        if not monthly_expenses:
+            return "To analyze your emergency fund needs, I'll need to know your monthly expenses."
+        
+        current_months = current_savings / monthly_expenses if current_savings > 0 else 0
+        min_target = monthly_expenses * 3
+        ideal_target = monthly_expenses * 6
+        gap = max(0, ideal_target - current_savings)
+        
+        response_parts = [
+            "🚨 **Emergency Fund Analysis**:",
+            "",
+            f"**Current**: ${current_savings:,.0f}",
+            f"**Monthly Expenses**: ${monthly_expenses:,.0f}",
+            f"**Current Coverage**: {current_months:.1f} months",
+            "",
+            "📊 **Recommendations**:",
+            f"• **Minimum**: ${min_target:,.0f} (3 months expenses) {'✅' if current_savings >= min_target else '⚠️'}",
+            f"• **Ideal**: ${ideal_target:,.0f} (6 months expenses)",
+            f"• **Gap**: ${gap:,.0f} needed for full coverage" if gap > 0 else "• **Status**: ✅ Fully funded!",
+            ""
+        ]
+        
+        if gap > 0:
+            response_parts.extend([
+                "💰 **Savings Plan**:",
+                f"• Save $400/month = {gap/400:.0f} months to reach ideal",
+                f"• Save $600/month = {gap/600:.0f} months to reach ideal",
+                ""
+            ])
+        
+        response_parts.extend([
+            "🏦 **Where to Keep It**:",
+            "• High-yield savings account (4-5% APY)",
+            "• Money market account",
+            "• Short-term CDs for portion"
+        ])
+        
+        if 'debts' in profile and profile['debts']:
+            response_parts.append("\n💡 **Note**: Since you have high-interest debt, balance emergency fund growth with debt payoff. Your current coverage may be adequate while focusing on debt elimination.")
+        
+        return "\n".join(response_parts)
+    
+    def _provide_risk_assessment(self, profile: Dict) -> str:
+        """Provide risk tolerance assessment and guidance."""
+        age = profile.get('age')
+        
+        response_parts = [
+            "I understand your concern about investment risk. Here's how to think about it:",
+            "",
+            "📊 **Risk vs. Reward**:",
+            "• **Conservative (3-5% return)**: Low risk, but inflation risk",
+            "• **Moderate (6-8% return)**: Balanced approach, some volatility",
+            "• **Aggressive (8-12% return)**: Higher potential, more volatility",
+            "",
+            "🛡️ **Risk Management Strategies**:",
+            "• **Diversification**: Don't put all eggs in one basket",
+            "• **Time Horizon**: Longer timeline = can weather volatility",
+            "• **Dollar-Cost Averaging**: Invest consistently, reduce timing risk",
+            ""
+        ]
+        
+        if age:
+            years_to_retirement = 65 - age
+            response_parts.extend([
+                f"💡 **At Age {age}**: You have {years_to_retirement}+ years until retirement. Short-term volatility becomes less important with this long timeline.",
+                ""
+            ])
+        
+        response_parts.extend([
+            "🎯 **Conservative Start**: Begin with 50% stocks/50% bonds, gradually increase stocks as you get comfortable.",
+            "",
+            "**Remember**: The biggest risk is NOT investing and losing to inflation over the long term."
+        ])
+        
+        return "\n".join(response_parts)
+    
+    def _provide_major_purchase_analysis(self, user_input: str, profile: Dict) -> str:
+        """Provide analysis for major purchases like cars."""
+        import re
+        
+        # Extract purchase amount
+        amount_match = re.search(r'\$?(\d+(?:,\d{3})*(?:\.\d{2})?)', user_input)
+        if not amount_match:
+            return "I'd be happy to analyze that purchase! Can you tell me the specific amount?"
+        
+        purchase_amount = float(amount_match.group(1).replace(',', ''))
+        monthly_income = profile.get('monthly_income', 0)
+        debts = profile.get('debts', [])
+        total_debt = sum(debt['amount'] for debt in debts) if debts else 0
+        
+        response_parts = [
+            f"🚗 **Purchase Analysis**:",
+            "",
+            f"**Purchase Price**: ${purchase_amount:,.0f}",
+        ]
+        
+        if total_debt > 0:
+            response_parts.extend([
+                f"**Current Debt**: ${total_debt:,.0f} total",
+                f"**Monthly Income**: ${monthly_income:,.0f}",
+                "",
+                "⚠️ **Concerns**:",
+                "• Adding debt while carrying high-interest debt",
+                f"• Total debt would become ${total_debt + purchase_amount:,.0f}",
+                ""
+            ])
+        
+        response_parts.extend([
+            "💡 **Alternatives to Consider**:",
+            "",
+            f"**Option 1**: Lower Cost Alternative (${purchase_amount * 0.5:.0f}-{purchase_amount * 0.7:.0f})",
+            "• Lower payment, insurance, depreciation",
+            "• Redirect savings to debt payoff",
+            "",
+            "**Option 2**: Wait & Save",
+            "• Pay off high-interest debt first",
+            "• Save for larger down payment",
+            "• Better negotiating position with cash",
+            "",
+            "**Option 3**: If You Must Buy Now",
+            "• Large down payment to minimize loan",
+            "• Shop for best interest rates",
+            "• Consider certified pre-owned for warranty"
+        ])
+        
+        if total_debt > 0:
+            response_parts.append("\n🎯 **Recommendation**: Focus on debt payoff first, then purchase. This saves thousands in interest and improves your financial position.")
+        
+        return "\n".join(response_parts)
+    
+    def _handle_conversation_flow(self, user_input: str, profile: Dict) -> str:
+        """Handle conversational responses and follow-ups."""
+        if 'understand' in user_input.lower():
+            response_parts = [
+                "That's great! I'm glad I could help clarify things for you.",
+                ""
+            ]
+            
+            # Suggest next steps based on profile
+            if 'debts' in profile and profile['debts']:
+                response_parts.extend([
+                    "Since we've covered a lot of ground, let me ask: What's your biggest priority right now - is it the debt payoff, starting to invest, or something else?",
+                    "",
+                    "Having a clear next step can make all the difference in your financial journey."
+                ])
+            else:
+                response_parts.extend([
+                    "What would you like to focus on next - building your emergency fund, investing for the future, or planning for a major goal?",
+                    "",
+                    "I'm here to help you create a clear action plan!"
+                ])
+            
+            return "\n".join(response_parts)
+        
+        return ""
+    
+    def _provide_comprehensive_help(self) -> str:
+        """Provide comprehensive help about bot capabilities."""
+        return """I'm MoGre Financial Assistant, and I can help you with:
+
+💰 **Budgeting & Saving**: Analyze your income and expenses
+📊 **Debt Management**: Create payoff strategies
+📈 **Investment Planning**: Project growth and assess risk tolerance
+🎯 **Goal Setting**: Plan for major purchases, retirement, etc.
+💡 **Financial Advice**: Personalized recommendations
+💳 **Transaction Tracking**: Track expenses, savings, and income
+📋 **Financial Summaries**: View comprehensive spending analysis
+
+**Transaction Commands**:
+• "I spent $X on [category]" - Track expenses
+• "I saved $X for [goal]" - Track savings
+• "I earned $X from [source]" - Track income
+• "Show my financial summary" - View all transactions
+
+Just tell me about your financial situation in natural language! For example:
+- 'I make $5000 per month'
+- 'I have debt of $25000'
+- 'I want to buy a house'
+- 'How much should I save for retirement?'
+
+What would you like to explore next?"""

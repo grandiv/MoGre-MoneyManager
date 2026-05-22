@@ -337,3 +337,21 @@ class FinancialCalculator:
             )
         
         return analysis
+
+    def calculate_monthly_retirement_contribution(self, target_amount: float, years: int, annual_return: float) -> float:
+        """Calculate monthly contribution needed to reach retirement target."""
+        if years <= 0:
+            return 0
+        
+        months = years * 12
+        monthly_return = annual_return / 12
+        
+        if monthly_return == 0:
+            return target_amount / months
+        
+        # Future value of annuity formula solved for payment
+        # FV = PMT * [((1 + r)^n - 1) / r]
+        # PMT = FV / [((1 + r)^n - 1) / r]
+        
+        factor = ((1 + monthly_return) ** months - 1) / monthly_return
+        return target_amount / factor
